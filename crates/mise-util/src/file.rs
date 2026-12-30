@@ -2436,7 +2436,7 @@ fn remove_open_link(file: File) -> std::io::Result<()> {
 #[cfg(unix)]
 pub fn is_executable(path: &Path) -> bool {
     if let Ok(metadata) = path.metadata() {
-        return metadata.permissions().mode() & 0o111 != 0;
+        return metadata.is_file() && metadata.permissions().mode() & 0o111 != 0;
     }
     false
 }

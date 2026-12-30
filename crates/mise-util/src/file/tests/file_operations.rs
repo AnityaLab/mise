@@ -428,3 +428,54 @@ fn make_executable_leaves_a_file_with_the_bits_untouched() {
 
     assert_eq!(changed(&path), before);
 }
+
+#[test]
+fn is_executable_rejects_directories_and_dir_symlinks() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("bin");
+    fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let exec_name = if cfg!(windows) { "tool.exe" } else { "tool" };
+    let exec_file = dir.join(exec_name);
+    fs::write(&exec_file, "#!/bin/sh\nexit 0\n").unwrap();
+    make_executable(&exec_file).unwrap();
+
+    let plain_file = root.path().join("README.md");
+    fs::write(&plain_file, "docs\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&plain_file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    assert!(is_executable(&exec_file));
+    assert!(!is_executable(&plain_file));
+    assert!(!is_executable(&dir));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let dir_link = root.path().join("bin_link");
+        symlink(&dir, &dir_link).unwrap();
+        let broken_link = root.path().join("broken_link");
+        symlink(root.path().join("nonexistent"), &broken_link).unwrap();
+        let plain_link = root.path().join("plain_link");
+        symlink(&plain_file, &plain_link).unwrap();
+        let exec_link = root.path().join("exec_link");
+        symlink(&exec_file, &exec_link).unwrap();
+        let chained_exec_link = root.path().join("chained_exec_link");
+        symlink(&exec_link, &chained_exec_link).unwrap();
+
+        assert!(!is_executable(&dir_link));
+        assert!(!is_executable(&broken_link));
+        assert!(!is_executable(&plain_link));
+        assert!(is_executable(&exec_link));
+        assert!(is_executable(&chained_exec_link));
+    }
+}

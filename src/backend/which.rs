@@ -563,10 +563,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn is_spawnable_matches_is_executable_on_unix() {
-        // "unix stays byte-identical" as a checked claim rather than a comment. The
-        // directory case is the sharp one: `is_executable` answers true for a mode-0755
-        // directory, so an ungated is_file() in `is_spawnable` would silently narrow every
-        // unix lookup built on it.
+        // "unix stays byte-identical" as a checked claim rather than a comment.
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
@@ -581,6 +578,7 @@ mod tests {
 
         assert!(file::is_spawnable(&tool));
         assert!(!file::is_spawnable(&plain));
+        assert!(!file::is_executable(&subdir));
         assert_eq!(
             file::is_spawnable(&subdir),
             file::is_executable(&subdir),

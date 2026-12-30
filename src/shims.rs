@@ -2396,10 +2396,12 @@ pub(crate) fn list_executables_in_dir(dir: &Path) -> Result<HashSet<String>> {
             if is_hidden_shim_name(&name) {
                 return Ok(None);
             }
-            // files and symlinks which are executable
-            if file::is_executable(&bin.path())
-                && (bin.file_type()?.is_file() || bin.file_type()?.is_symlink())
-            {
+            let file_type = bin.file_type()?;
+            if !file_type.is_file() && !file_type.is_symlink() {
+                return Ok(None);
+            }
+            // files and symlinks resolving to executable files (not directories)
+            if file::is_executable(&bin.path()) {
                 Ok(name.into_string().ok())
             } else {
                 Ok(None)
@@ -4907,6 +4909,120 @@ mod tests {
 
         assert!(bins.contains(visible_name));
         assert!(!bins.contains(".librsvg-post-link.exe"));
+    }
+
+    #[test]
+    fn list_executables_in_dir_skips_dir_symlinks_and_broken_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let target_bin_dir = root.path().join("bin");
+        let target_lib_dir = root.path().join("lib");
+        let mise_bins = root.path().join(".mise-bins");
+        fs::create_dir_all(&target_bin_dir).unwrap();
+        fs::create_dir_all(&target_lib_dir).unwrap();
+        fs::create_dir_all(&mise_bins).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target_bin_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&target_lib_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let subdir = mise_bins.join("subdir");
+        fs::create_dir(&subdir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&subdir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let readme_target = root.path().join("README.md");
+        fs::write(&readme_target, "plain documentation\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&readme_target, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        let mole_name = if cfg!(windows) { "mole.exe" } else { "mole" };
+        let mo_name = if cfg!(windows) { "mo.exe" } else { "mo" };
+        let tool_name = if cfg!(windows) { "tool.exe" } else { "tool" };
+
+        let mole_target = target_bin_dir.join(mole_name);
+        fs::write(&mole_target, "#!/bin/sh\necho mole\n").unwrap();
+        file::make_executable(&mole_target).unwrap();
+
+        let direct_tool = mise_bins.join(tool_name);
+        fs::write(&direct_tool, "#!/bin/sh\necho tool\n").unwrap();
+        file::make_executable(&direct_tool).unwrap();
+
+        let mut expected = HashSet::from([tool_name.to_string()]);
+
+        let try_symlink_dir = |target: &Path, link: &Path| -> bool {
+            let result = {
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(target, link)
+                }
+                #[cfg(windows)]
+                {
+                    std::os::windows::fs::symlink_dir(target, link)
+                }
+            };
+            match result {
+                Ok(()) => true,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+                    ) =>
+                {
+                    false
+                }
+                Err(err) => panic!("failed to create dir symlink: {err}"),
+            }
+        };
+
+        let dir_link_name = if cfg!(windows) {
+            "dir_link.exe"
+        } else {
+            "dir_link"
+        };
+
+        // Directory symlinks like mole's `.mise-bins/bin -> ../bin` and `lib -> ../lib`
+        let _ = try_symlink_dir(&Path::new("..").join("bin"), &mise_bins.join("bin"));
+        let _ = try_symlink_dir(&Path::new("..").join("lib"), &mise_bins.join("lib"));
+        let _ = try_symlink_dir(&Path::new("..").join("bin"), &mise_bins.join(dir_link_name));
+        // Broken symlink
+        let _ = try_symlink_file(
+            &Path::new("..").join("nonexistent"),
+            &mise_bins.join("broken"),
+        );
+        // Symlink to a non-executable file
+        let _ = try_symlink_file(
+            &Path::new("..").join("README.md"),
+            &mise_bins.join("readme"),
+        );
+        // Valid symlink and chained symlink to an executable file
+        if try_symlink_file(
+            &Path::new("..").join("bin").join(mole_name),
+            &mise_bins.join(mole_name),
+        ) {
+            expected.insert(mole_name.to_string());
+            if try_symlink_file(Path::new(mole_name), &mise_bins.join(mo_name)) {
+                expected.insert(mo_name.to_string());
+            }
+        }
+
+        let bins = list_executables_in_dir(&mise_bins).unwrap();
+
+        assert_eq!(bins, expected);
+        assert!(!bins.contains("bin"));
+        assert!(!bins.contains("lib"));
+        assert!(!bins.contains(dir_link_name));
+        assert!(!bins.contains("subdir"));
+        assert!(!bins.contains("broken"));
+        assert!(!bins.contains("readme"));
     }
 
     #[test]
